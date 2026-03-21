@@ -3,6 +3,20 @@ __pycache__/
 *.py[codz]
 *$py.class
 
+# 你指定要完全忽略的文件夹
+data/
+temp_uploads/
+
+# 其他敏感/不需要上传的通用文件
+.env                # 环境变量密钥文件，严禁上传
+.vscode/            # VSCode编辑器配置
+.claude/            # Claude相关配置文件
+__pycache__/        # Python运行缓存
+*.pyc               # Python编译文件
+.DS_Store           # Mac系统缓存文件
+Thumbs.db           # Windows系统缓存文件
+
+
 # C extensions
 *.so
 

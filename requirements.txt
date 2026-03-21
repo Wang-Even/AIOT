@@ -1,0 +1,8 @@
+streamlit
+openai
+numpy
+scipy
+matplotlib
+whisper
+python-dotenv
+markdown

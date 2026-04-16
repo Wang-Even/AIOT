@@ -22,13 +22,13 @@ TOOL_DISPATCH = {
 
 def process_file_with_agent(file_path):
     """
-    核心函数：接收文件路径，驱动 Agent 完成分析，返回结果字典。
+    核心函数：接收文件路径，驱动 Agent 完成多通道分析，返回结果字典。
     供 Streamlit 前端调用。
     """
     filename = os.path.basename(file_path)
     user_query = (
-        f"分析一下 '{filename}' 这个文件。"
-        f"我想知道里面有没有人说话，或者环境里是否有异常信号干扰？"
+        f"分析一下 '{filename}' 这个文件中的多通道射频信号。"
+        f"告诉我每个传感器的状态，有没有人说话，环境有没有异常？"
     )
 
     messages = [
@@ -67,7 +67,7 @@ def process_file_with_agent(file_path):
         # 分发到对应工具函数
         tool_func = TOOL_DISPATCH.get(func_name)
         if tool_func:
-            logs.append("正在执行 DSP 解调与 Whisper 识别 (这可能需要几秒钟)...")
+            logs.append("正在执行多通道 DSP 解调与语义编码 (这可能需要几秒钟)...")
             tool_json_str = tool_func(file_path)
 
             tool_res = json.loads(tool_json_str)

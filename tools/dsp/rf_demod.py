@@ -1,40 +1,146 @@
 import numpy as np
 import scipy.signal as signal
 import scipy.io.wavfile as wavfile
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import os
 import json
 import whisper
+import time
 
 from configs.settings import (
-    SAMPLE_RATE, TX_FREQ, RX_FREQ, AUDIO_SAMPLE_RATE,
-    SUBCARRIER_FREQ, TARGET_CENTER_FREQ, WHISPER_MODEL_SIZE,
+    SAMPLE_RATE, TX_FREQ, RX_FREQ, LO_OFFSET, AUDIO_SAMPLE_RATE,
+    CHANNEL_DEFS, get_enabled_channels, WHISPER_MODEL_SIZE,
 )
+from tools.semantic_encoder import SemanticEncoder
 
 # --- 全局加载模型 ---
 print("[System] 正在加载 Whisper 模型...")
 asr_model = whisper.load_model(WHISPER_MODEL_SIZE)
 
+# --- 全局初始化语义编码器 ---
+print("[System] 正在初始化语义编码器...")
+semantic_encoder = SemanticEncoder()
 
-def generate_spectrogram_image(data, fs, output_path, target_freq=-0.75e6):
-    """绘制并保存语谱图，用于视觉分析"""
-    plt.figure(figsize=(10, 6))
+# --- 滤波器缓存（避免重复设计滤波器）---
+_filter_cache = {}
+
+
+def _get_lp_key(cutoff, fs, order):
+    """生成低通滤波器缓存的键。"""
+    return (round(cutoff), int(fs), order)
+
+
+def design_lowpass_filter(cutoff, fs, order=128):
+    """
+    为信道解调设计低通 FIR 滤波器（firwin 窗函数法）。
+    混频到基带后只需用低通滤波提取信道带宽。
+    """
+    key = _get_lp_key(cutoff, fs, order)
+    if key in _filter_cache:
+        return _filter_cache[key]
+
+    nyquist = fs / 2.0
+    # firwin 的 cutoff 设为通带边缘，加上过渡带余量
+    trans_margin = 10e3  # 10 kHz 过渡带余量
+    normalized_cutoff = (cutoff + trans_margin) / nyquist
+    normalized_cutoff = min(normalized_cutoff, 0.99)
+
+    taps = signal.firwin(order + 1, normalized_cutoff, window='hamming')
+    _filter_cache[key] = taps
+    return taps
+
+
+def demodulate_channel(vec, fs, center_freq, bandwidth, audio_output=False, audio_fs=32000):
+    """
+    对单个通道进行 FM 解调。
+
+    Args:
+        vec: 复基带信号 (numpy complex array)
+        fs: 采样率 (Hz)
+        center_freq: 目标子载波中心频率 (Hz)
+        bandwidth: 信道带宽 (Hz) — 半带宽用作低通截止频率
+        audio_output: 是否输出音频文件
+        audio_fs: 音频输出采样率
+
+    Returns:
+        {
+            "freq_series": np.ndarray,  # 瞬时频率序列 (Hz)
+            "audio": np.ndarray | None, # 音频数据 (int16)
+        }
+    """
+    t = np.arange(1, len(vec) + 1) / fs
+
+    # Step 1: 数字下变频 — 将目标子载波移到基带 (0 Hz)
+    downconverted = vec * np.exp(-1j * 2 * np.pi * center_freq * t)
+
+    # Step 2: 低通滤波 — 用半带宽作为截止频率，提取信道内容
+    cutoff = bandwidth / 2.0
+    taps = design_lowpass_filter(cutoff, fs, order=128)
+    filtered = signal.lfilter(taps, 1, downconverted)
+
+    # Step 3: FM 鉴频 — 相邻样本相位差
+    term1 = filtered[:-1]
+    term2 = np.conj(filtered[1:])
+    dphi = np.angle(term1 * term2)
+
+    # Step 4: 相位差 → 瞬时频率 (Hz)
+    freq_series = dphi * fs / (2 * np.pi)
+
+    # Step 5: （可选）生成音频输出
+    audio_data = None
+    if audio_output:
+        # 低通滤波保留音频频段
+        sos_audio = signal.butter(4, audio_fs, 'low', fs=fs, output='sos')
+        baseband_wave = signal.sosfilt(sos_audio, dphi)
+        audio_float = signal.resample_poly(baseband_wave, up=2, down=int(fs / audio_fs * 2))
+
+        # 归一化到 int16
+        max_abs = np.max(np.abs(audio_float))
+        if max_abs > 0:
+            audio_float = audio_float / max_abs
+        audio_data = (audio_float * 32767).astype(np.int16)
+
+    return {
+        "freq_series": freq_series,
+        "audio": audio_data,
+    }
+
+
+def generate_spectrogram_image(data, fs, output_path, channels=None):
+    """
+    绘制并保存语谱图。
+    channels: 可选的通道定义列表，用于在图上标注各频段位置。
+    """
+    plt.figure(figsize=(12, 7))
 
     Pxx, freqs, bins, im = plt.specgram(
         data, NFFT=1024, Fs=fs, noverlap=512,
         cmap='viridis', scale='dB', vmin=-120
     )
 
-    locs, labels = plt.yticks()
-    plt.yticks(locs, [f'{loc/1e6:.2f}' for loc in locs])
-
-    plt.title(f"RF Spectrogram (Fs={fs/1e6} MHz)")
+    plt.title(f"RF Spectrogram (Fs={fs/1e6:.1f} MHz)")
     plt.xlabel("Time (s)")
-    plt.ylabel("Frequency (MHz)")
+    plt.ylabel("Frequency (Hz)")
     plt.colorbar(label='Magnitude (dB)')
 
-    plt.axhline(y=target_freq, color='r', linestyle='--', alpha=0.6, label='Target Signal')
-    plt.legend(loc='upper right')
+    # 标注启用的通道频段
+    if channels:
+        colors = ['red', 'orange', 'green', 'cyan', 'magenta']
+        for idx, ch_def in enumerate(channels):
+            if not ch_def["enabled"]:
+                continue
+            color = colors[idx % len(colors)]
+            low = ch_def["band_low"]
+            high = ch_def["band_high"]
+            center = ch_def["subcarrier_center"]
+            label = ch_def["display_name"]
+            plt.axhline(y=low, color=color, linestyle='--', alpha=0.4)
+            plt.axhline(y=high, color=color, linestyle='--', alpha=0.4)
+            plt.axhline(y=center, color=color, linestyle='-', alpha=0.6,
+                        label=f'{label} ({low/1e3:.0f}-{high/1e3:.0f} kHz)')
+        plt.legend(loc='upper right', fontsize=8)
 
     plt.tight_layout()
     plt.savefig(output_path)
@@ -42,74 +148,211 @@ def generate_spectrogram_image(data, fs, output_path, target_freq=-0.75e6):
     print(f"[Plot] 频谱图已保存: {output_path}")
 
 
-def analyze_rf_signal(file_path):
+def _empty_channel_result(ch_def):
+    """为未启用的通道生成兜底结果。"""
+    return {
+        "status": "no_data",
+        "channel_id": ch_def["channel_id"],
+        "sensor_type": ch_def["sensor_type"],
+        "display_name": ch_def["display_name"],
+        "message": f"该通道 ({ch_def['display_name']}) 目前未接入传感器数据",
+        "token": (
+            f"<sensor: {ch_def['display_name']}, "
+            f"Status: 未接入, "
+            f"Message: 该感知模块目前缺失传感器输入，无有效数据>"
+        ),
+        "features": None,
+        "interpretation": None,
+        "audio_path": None,
+    }
+
+
+def process_multi_channel(file_path):
     """
-    统一接口：输入 bin 文件路径，输出 JSON
-    (包含 语音文本, 环境标签, 音频路径, 图片路径)
+    多通道并行解调 + 语义编码。
+
+    对输入 RF 信号文件中的所有启用通道进行 FM 解调，
+    提取瞬时频率序列后送入语义编码器，
+    未启用的通道生成兜底空数据 token。
+
+    Returns:
+        dict: 包含所有通道结果的统一输出
     """
     fs = SAMPLE_RATE
-    f_cen = TARGET_CENTER_FREQ
-    audio_fs = AUDIO_SAMPLE_RATE
+    channels = CHANNEL_DEFS
+    enabled = get_enabled_channels()
 
-    print(f"[DSP] 开始全流程处理: {file_path}")
+    print(f"[DSP] 开始多通道解调处理: {file_path}")
+    t_start = time.time()
 
-    try:
-        if not os.path.exists(file_path):
-            return json.dumps({"status": "error", "message": "文件不存在"})
+    result = {
+        "status": "success",
+        "file_processed": file_path,
+        "channels": {},
+        "spectrogram_path": None,
+        "multi_channel_report": "",
+    }
 
-        # 1. 读取 I/Q 数据
-        raw = np.fromfile(file_path, dtype=np.float32)
-        vec = raw[0::2] + 1j * raw[1::2]
+    # 1. 读取 I/Q 数据
+    if not os.path.exists(file_path):
+        result["status"] = "error"
+        result["message"] = "文件不存在"
+        return result
 
-        # [Step A] 生成频谱图
-        image_path = file_path.replace('.bin', '_spec.png')
-        plot_data = vec[:int(fs * 0.5)] if len(vec) > fs * 0.5 else vec
-        generate_spectrogram_image(plot_data, fs, image_path, target_freq=-0.75e6)
+    raw = np.fromfile(file_path, dtype=np.float32)
+    vec = raw[0::2] + 1j * raw[1::2]
+    print(f"[DSP] 读取 I/Q 数据: {len(vec)} 样本, {len(vec)/fs:.2f} 秒")
 
-        # [Step B] FM 解调 → 音频
-        t_wave = np.arange(1, len(vec) + 1) / fs
-        convert_wave = vec * np.exp(1j * 2 * np.pi * -f_cen * t_wave)
-        sos = signal.butter(4, 60e3, 'low', fs=fs, output='sos')
-        baseband_wave = signal.sosfilt(sos, convert_wave)
+    # 2. 生成频谱图
+    image_path = file_path.replace('.bin', '_spec.png')
+    plot_data = vec[:int(fs * 0.5)] if len(vec) > fs * 0.5 else vec
+    generate_spectrogram_image(plot_data, fs, image_path, channels=list(channels.values()))
+    result["spectrogram_path"] = image_path
 
-        term1 = baseband_wave[:-1]
-        term2 = np.conj(baseband_wave[1:])
-        dphi = np.angle(term1 * term2)
+    all_encoded = []  # 收集所有启用通道的语义编码结果
 
-        sos_audio = signal.butter(4, audio_fs, 'low', fs=fs, output='sos')
-        baseband_wave2 = signal.sosfilt(sos_audio, dphi)
-        my_sound = signal.resample_poly(baseband_wave2, up=2, down=125)  # 2M -> 32k
+    # 3. 逐个通道解调
+    for ch_key, ch_def in channels.items():
+        print(f"\n[DSP] 处理通道 {ch_key} ({ch_def['display_name']})...", flush=True)
 
-        max_abs = np.max(np.abs(my_sound))
-        normalized_sound = my_sound / max_abs if max_abs > 0 else my_sound
-        audio_int16 = (normalized_sound * 32767).astype(np.int16)
+        if not ch_def["enabled"]:
+            # 兜底：未启用的通道
+            print(f"[DSP] 通道 {ch_key} 未启用，生成兜底数据")
+            result["channels"][ch_key] = _empty_channel_result(ch_def)
+            continue
 
-        audio_path = file_path.replace('.bin', '_demod.wav')
-        wavfile.write(audio_path, audio_fs, audio_int16)
+        # FM 解调
+        demod = demodulate_channel(
+            vec, fs,
+            center_freq=ch_def["subcarrier_center"],
+            bandwidth=ch_def["bandwidth"],
+            audio_output=ch_def["audio_output"],
+            audio_fs=AUDIO_SAMPLE_RATE,
+        )
 
-        # [Step C] AI 感知 (Whisper + 模拟AST)
-        print("[ASR] 正在识别语音...")
-        res_whisper = asr_model.transcribe(audio_path, fp16=False)
-        text_content = res_whisper["text"]
+        freq_series = demod["freq_series"]
 
-        # TODO: 替换为真实 AST 模型
-        simulated_event = "Speech" if len(text_content) > 2 else "Static Noise"
+        # 降采样到语义编码器需要的 1 kHz
+        SEMANTIC_FS = 1000.0
+        decim_factor = max(1, int(fs / SEMANTIC_FS))
+        if decim_factor > 1:
+            freq_downsampled = signal.decimate(freq_series, decim_factor, ftype='fir')
+        else:
+            freq_downsampled = freq_series
 
-        # [Step D] 返回统一结果
-        return json.dumps({
+        # 语义编码
+        print(f"[Semantic] 正在编码通道 {ch_key} 的语义 Token...", flush=True)
+        encoded = semantic_encoder.encode_single_channel(
+            freq_series=freq_downsampled,
+            fs=SEMANTIC_FS,
+            sensor_meta={
+                "channel_id": ch_def["channel_id"],
+                "sensor_type": ch_def["sensor_type"],
+            },
+        )
+
+        channel_result = {
             "status": "success",
-            "file_processed": file_path,
-            "paths": {
-                "audio": audio_path,
-                "image": image_path,
-            },
-            "perception": {
-                "speech_content": text_content,
-                "sound_event_top": simulated_event,
-            },
-            "message": "解调、绘图与识别均完成",
-        })
+            "channel_id": ch_def["channel_id"],
+            "sensor_type": ch_def["sensor_type"],
+            "display_name": ch_def["display_name"],
+            "subcarrier_center": ch_def["subcarrier_center"],
+            "band_low": ch_def["band_low"],
+            "band_high": ch_def["band_high"],
+            "token": encoded["token"],
+            "features": encoded["features"],
+            "interpretation": encoded["interpretation"],
+            "audio_path": None,
+        }
 
-    except Exception as e:
-        print(f"[Error] {e}")
-        return json.dumps({"status": "error", "message": str(e)})
+        # 音频输出（仅麦克风通道）
+        if demod["audio"] is not None:
+            audio_path = file_path.replace('.bin', f'_{ch_def["channel_id"]}.wav')
+            wavfile.write(audio_path, AUDIO_SAMPLE_RATE, demod["audio"])
+            channel_result["audio_path"] = audio_path
+            print(f"[Audio] 音频已保存: {audio_path}")
+
+        result["channels"][ch_key] = channel_result
+        all_encoded.append(encoded)
+
+    # 4. 多通道融合
+    no_data_list = [r for r in result["channels"].values()
+                    if r.get("status") == "no_data"]
+    if all_encoded or no_data_list:
+        multi_report = semantic_encoder.encode_multi_channel(
+            all_encoded, no_data_channels=no_data_list
+        )
+        result["multi_channel_report"] = multi_report
+        print(f"\n[Semantic] 多通道融合报告:\n{multi_report}")
+
+    elapsed = time.time() - t_start
+    result["processing_time_s"] = round(elapsed, 2)
+    print(f"\n[DSP] 多通道处理完成，耗时 {elapsed:.2f} 秒")
+
+    return result
+
+
+# === 向后兼容接口 ===
+
+def analyze_rf_signal(file_path):
+    """
+    统一接口：输入 bin 文件路径，输出 JSON。
+    （保持与旧版本兼容，内部调用多通道解调器）
+    """
+    result = process_multi_channel(file_path)
+
+    # 提取音频通道（ch1_audio）作为主结果
+    audio_ch = result["channels"].get("ch1_audio", {})
+    audio_path = audio_ch.get("audio_path")
+    audio_token = audio_ch.get("token", "")
+    audio_features = audio_ch.get("features")
+    audio_interp = audio_ch.get("interpretation")
+
+    # 从多通道报告中生成 Whisper 语音识别（如果音频通道有音频）
+    speech_content = ""
+    sound_event = "Static Noise"
+    if audio_path and os.path.exists(audio_path):
+        print(f"[ASR] 正在识别语音: {audio_path}")
+        try:
+            res_whisper = asr_model.transcribe(audio_path, fp16=False)
+            speech_content = res_whisper.get("text", "")
+            sound_event = "Speech" if len(speech_content) > 2 else "Static Noise"
+        except Exception as e:
+            print(f"[ASR] 语音识别失败: {e}")
+
+    # 构建兼容旧格式的返回 JSON
+    # 收集多通道信息用于 UI 展示
+    mc_channels = {}
+    for ch_key, ch_info in result["channels"].items():
+        mc_channels[ch_key] = {
+            "status": ch_info["status"],
+            "channel_id": ch_info.get("channel_id", ""),
+            "display_name": ch_info.get("display_name", ch_key),
+            "token": ch_info.get("token", ""),
+            "message": ch_info.get("message", ""),
+        }
+
+    return json.dumps({
+        "status": result["status"],
+        "file_processed": file_path,
+        "processing_time_s": result.get("processing_time_s"),
+        "paths": {
+            "audio": audio_path,
+            "image": result.get("spectrogram_path"),
+        },
+        "perception": {
+            "speech_content": speech_content,
+            "sound_event_top": sound_event,
+        },
+        "semantic_encoding": {
+            "token": audio_token,
+            "features": audio_features,
+            "interpretation": audio_interp,
+        },
+        # === 多通道字段 ===
+        "multi_channel": {
+            "report": result.get("multi_channel_report", ""),
+            "channels": mc_channels,
+        },
+        "message": "多通道解调、绘图、语义编码与识别均完成",
+    }, ensure_ascii=False)

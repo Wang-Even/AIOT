@@ -82,9 +82,16 @@ def _detect_trend(freq_series: np.ndarray, fs: float, freq_std: float,
     slope, _, _, _, _ = stats.linregress(x, freq_series)
     drift_rate = slope  # Hz/s
 
-    # 先判断是否有显著的单调趋势
-    SLOPE_THRESHOLD = freq_mean * 0.0001  # 0.01% of mean per second
     total_drift_from_slope = abs(slope) * duration
+
+    # 高频周期性调制优先于微弱线性斜率，避免音频调制被误判为缓慢漂移。
+    if (periodicity_detected and dominant_period is not None and
+            dominant_period < 0.1 and
+            total_drift_from_slope < max(freq_std * 4, 1000.0)):
+        return "modulated", drift_rate
+
+    # 先判断是否有显著的单调趋势
+    SLOPE_THRESHOLD = max(abs(freq_mean) * 0.0001, 50.0)
 
     if abs(slope) > SLOPE_THRESHOLD:
         if slope > 0:
@@ -94,10 +101,7 @@ def _detect_trend(freq_series: np.ndarray, fs: float, freq_std: float,
 
     # 无显著单调趋势 → 使用已计算的周期性结果
     if periodicity_detected and dominant_period is not None:
-        if dominant_period < 0.1:  # 周期 < 100ms → 音频级调制（麦克风）
-            return "modulated", drift_rate
-        else:  # 慢速周期性 → 振荡
-            return "oscillating", drift_rate
+        return "oscillating", drift_rate
 
     # 检查是否为大范围高频波动（麦克风调制特征）
     if (total_drift_from_slope < freq_std * 2 and

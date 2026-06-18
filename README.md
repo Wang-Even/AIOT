@@ -51,6 +51,8 @@ conda activate llm_iot
 pip install -r requirements.txt
 ```
 
+更完整的使用说明、排错建议和演示流程见 `GUIDANCE.md`。
+
 ### 2. 配置 API Key
 
 编辑 `.env` 文件，填入你的 LLM API Key：
@@ -93,3 +95,9 @@ streamlit run app.py
 - **ASR**: OpenAI Whisper (语音识别)
 - **LLM**: Qwen (通义千问) via DashScope API, OpenAI-compatible Tool Calling
 - **Web**: Streamlit
+
+## 补充文档
+
+- `GUIDANCE.md`：安装、运行、评估、排错与 Demo 指引
+- `docs/E1_E2_评估报告.md`：课程评估报告
+- `docs/PR说明.md`：相对原项目的改进说明

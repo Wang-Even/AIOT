@@ -6,8 +6,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import os
 import json
-import whisper
 import time
+
+try:
+    import whisper
+except Exception:
+    whisper = None
 
 from configs.settings import (
     SAMPLE_RATE, TX_FREQ, RX_FREQ, LO_OFFSET, AUDIO_SAMPLE_RATE,
@@ -15,9 +19,8 @@ from configs.settings import (
 )
 from tools.semantic_encoder import SemanticEncoder
 
-# --- 全局加载模型 ---
-print("[System] 正在加载 Whisper 模型...")
-asr_model = whisper.load_model(WHISPER_MODEL_SIZE)
+# --- Whisper 延迟加载，避免无 ASR 依赖时阻塞系统启动 ---
+asr_model = None
 
 # --- 全局初始化语义编码器 ---
 print("[System] 正在初始化语义编码器...")
@@ -81,9 +84,7 @@ def demodulate_channel(vec, fs, center_freq, bandwidth, audio_output=False, audi
     filtered = signal.lfilter(taps, 1, downconverted)
 
     # Step 3: FM 鉴频 — 相邻样本相位差
-    term1 = filtered[:-1]
-    term2 = np.conj(filtered[1:])
-    dphi = np.angle(term1 * term2)
+    dphi = np.angle(filtered[1:] * np.conj(filtered[:-1]))
 
     # Step 4: 相位差 → 瞬时频率 (Hz)
     freq_series = dphi * fs / (2 * np.pi)
@@ -132,10 +133,10 @@ def generate_spectrogram_image(data, fs, output_path, channels=None):
             if not ch_def["enabled"]:
                 continue
             color = colors[idx % len(colors)]
-            low = ch_def["band_low"]
-            high = ch_def["band_high"]
-            center = ch_def["subcarrier_center"]
-            label = ch_def["display_name"]
+            low = ch_def["band_low"] - LO_OFFSET
+            high = ch_def["band_high"] - LO_OFFSET
+            center = ch_def["subcarrier_center"] - LO_OFFSET
+            label = ch_def["channel_id"]
             plt.axhline(y=low, color=color, linestyle='--', alpha=0.4)
             plt.axhline(y=high, color=color, linestyle='--', alpha=0.4)
             plt.axhline(y=center, color=color, linestyle='-', alpha=0.6,
@@ -167,7 +168,97 @@ def _empty_channel_result(ch_def):
     }
 
 
-def process_multi_channel(file_path):
+def _no_signal_channel_result(ch_def, presence):
+    """为频段内未检测到有效回波的通道生成兜底结果。"""
+    snr_margin = presence.get("snr_margin_db")
+    margin_text = f"{snr_margin:.1f}dB" if snr_margin is not None else "未知"
+    return {
+        "status": "no_signal",
+        "channel_id": ch_def["channel_id"],
+        "sensor_type": ch_def["sensor_type"],
+        "display_name": ch_def["display_name"],
+        "message": f"该通道频段内未检测到有效反向散射信号，峰值裕量 {margin_text}",
+        "token": (
+            f"<sensor: {ch_def['display_name']}, "
+            f"Status: 无有效信号, "
+            f"Message: 通道频段内未检测到可靠回波>"
+        ),
+        "features": None,
+        "interpretation": None,
+        "audio_path": None,
+        "presence": presence,
+    }
+
+
+def _resolve_center_frequency(ch_def, center_mode="auto"):
+    """解析当前实验模式下的通道中心频率。"""
+    if center_mode == "legacy":
+        return ch_def["subcarrier_center"]
+    return ch_def["subcarrier_center"] - LO_OFFSET
+
+
+def _estimate_channel_presence(vec, fs, ch_def, threshold_db=15.0, center_mode="auto"):
+    """基于频谱峰值相对噪声底的裕量估计通道是否存在。"""
+    n = min(len(vec), 262144)
+    if n < 1024:
+        return {
+            "present": False,
+            "snr_margin_db": None,
+            "peak_db": None,
+            "noise_floor_db": None,
+            "baseband_center_hz": _resolve_center_frequency(ch_def, center_mode),
+        }
+
+    segment = vec[:n]
+    window = np.hamming(n)
+    spectrum = np.fft.fftshift(np.fft.fft(segment * window))
+    freqs = np.fft.fftshift(np.fft.fftfreq(n, d=1.0 / fs))
+    psd_db = 20 * np.log10(np.abs(spectrum) + 1e-12)
+
+    center = _resolve_center_frequency(ch_def, center_mode)
+    half_bw = ch_def["bandwidth"] / 2.0
+    band_mask = (freqs >= center - half_bw) & (freqs <= center + half_bw)
+    if not np.any(band_mask):
+        return {
+            "present": False,
+            "snr_margin_db": None,
+            "peak_db": None,
+            "noise_floor_db": None,
+            "baseband_center_hz": center,
+        }
+
+    peak_db = float(np.max(psd_db[band_mask]))
+    noise_floor_db = float(np.median(psd_db))
+    margin_db = peak_db - noise_floor_db
+
+    return {
+        "present": margin_db >= threshold_db,
+        "snr_margin_db": float(margin_db),
+        "peak_db": peak_db,
+        "noise_floor_db": noise_floor_db,
+        "baseband_center_hz": float(center),
+        "threshold_db": threshold_db,
+    }
+
+
+def _get_asr_model():
+    """按需加载 Whisper；依赖不存在或版本不兼容时返回 None。"""
+    global asr_model
+    if asr_model is not None:
+        return asr_model
+    if whisper is None or not hasattr(whisper, "load_model"):
+        print("[ASR] Whisper load_model 不可用，跳过语音识别")
+        return None
+    try:
+        print("[System] 正在加载 Whisper 模型...")
+        asr_model = whisper.load_model(WHISPER_MODEL_SIZE)
+        return asr_model
+    except Exception as e:
+        print(f"[ASR] Whisper 模型加载失败: {e}")
+        return None
+
+
+def process_multi_channel(file_path, center_mode="auto", presence_detection=True):
     """
     多通道并行解调 + 语义编码。
 
@@ -221,10 +312,17 @@ def process_multi_channel(file_path):
             result["channels"][ch_key] = _empty_channel_result(ch_def)
             continue
 
+        presence = _estimate_channel_presence(vec, fs, ch_def, center_mode=center_mode)
+        if presence_detection and not presence["present"]:
+            print(f"[DSP] 通道 {ch_key} 未检测到有效信号")
+            result["channels"][ch_key] = _no_signal_channel_result(ch_def, presence)
+            continue
+
         # FM 解调
+        baseband_center = _resolve_center_frequency(ch_def, center_mode)
         demod = demodulate_channel(
             vec, fs,
-            center_freq=ch_def["subcarrier_center"],
+            center_freq=baseband_center,
             bandwidth=ch_def["bandwidth"],
             audio_output=ch_def["audio_output"],
             audio_fs=AUDIO_SAMPLE_RATE,
@@ -257,12 +355,16 @@ def process_multi_channel(file_path):
             "sensor_type": ch_def["sensor_type"],
             "display_name": ch_def["display_name"],
             "subcarrier_center": ch_def["subcarrier_center"],
+            "baseband_center": baseband_center,
             "band_low": ch_def["band_low"],
             "band_high": ch_def["band_high"],
             "token": encoded["token"],
             "features": encoded["features"],
             "interpretation": encoded["interpretation"],
             "audio_path": None,
+            "presence": presence,
+            "center_mode": center_mode,
+            "presence_detection": presence_detection,
         }
 
         # 音频输出（仅麦克风通道）
@@ -294,12 +396,16 @@ def process_multi_channel(file_path):
 
 # === 向后兼容接口 ===
 
-def analyze_rf_signal(file_path):
+def analyze_rf_signal(file_path, center_mode="auto", presence_detection=True):
     """
     统一接口：输入 bin 文件路径，输出 JSON。
     （保持与旧版本兼容，内部调用多通道解调器）
     """
-    result = process_multi_channel(file_path)
+    result = process_multi_channel(
+        file_path,
+        center_mode=center_mode,
+        presence_detection=presence_detection,
+    )
 
     # 提取音频通道（ch1_audio）作为主结果
     audio_ch = result["channels"].get("ch1_audio", {})
@@ -311,10 +417,11 @@ def analyze_rf_signal(file_path):
     # 从多通道报告中生成 Whisper 语音识别（如果音频通道有音频）
     speech_content = ""
     sound_event = "Static Noise"
-    if audio_path and os.path.exists(audio_path):
+    model = _get_asr_model() if audio_path and os.path.exists(audio_path) else None
+    if model is not None:
         print(f"[ASR] 正在识别语音: {audio_path}")
         try:
-            res_whisper = asr_model.transcribe(audio_path, fp16=False)
+            res_whisper = model.transcribe(audio_path, fp16=False)
             speech_content = res_whisper.get("text", "")
             sound_event = "Speech" if len(speech_content) > 2 else "Static Noise"
         except Exception as e:
@@ -330,7 +437,15 @@ def analyze_rf_signal(file_path):
             "display_name": ch_info.get("display_name", ch_key),
             "token": ch_info.get("token", ""),
             "message": ch_info.get("message", ""),
+            "features": ch_info.get("features"),
+            "interpretation": ch_info.get("interpretation"),
+            "presence": ch_info.get("presence"),
         }
+
+    status_counts = {}
+    for ch_info in mc_channels.values():
+        status = ch_info.get("status", "unknown")
+        status_counts[status] = status_counts.get(status, 0) + 1
 
     return json.dumps({
         "status": result["status"],
@@ -353,6 +468,11 @@ def analyze_rf_signal(file_path):
         "multi_channel": {
             "report": result.get("multi_channel_report", ""),
             "channels": mc_channels,
+            "status_counts": status_counts,
+        },
+        "ablation": {
+            "center_mode": center_mode,
+            "presence_detection": presence_detection,
         },
         "message": "多通道解调、绘图、语义编码与识别均完成",
     }, ensure_ascii=False)

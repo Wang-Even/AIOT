@@ -6,6 +6,14 @@ __pycache__/
 # 你指定要完全忽略的文件夹
 data/
 temp_uploads/
+results/
+
+# 课程过程材料 / 生成物
+docs/ref_pictures/
+docs/*.png
+docs/*.docx
+docs/~$*
+系统评估指标与实验方案_副本.md
 
 # 其他敏感/不需要上传的通用文件
 .env                # 环境变量密钥文件，严禁上传

@@ -1,7 +1,6 @@
 import streamlit as st
 import os
 import time
-import markdown
 from agent.core import process_file_with_agent
 from configs.settings import TEMP_UPLOAD_DIR
 
@@ -58,7 +57,7 @@ st.markdown("""
 # --- 侧边栏 ---
 with st.sidebar:
     st.header("⚙️ 系统状态")
-    st.success("Whisper 模型: 已加载")
+    st.info("Whisper 模型: 按需加载")
     st.success("DSP 引擎: 就绪")
     st.info("当前采样率: 2 MHz")
     st.markdown("---")
@@ -122,26 +121,58 @@ if uploaded_file is not None:
             st.subheader("📊 物理层感知数据")
             
             if tool_res:
+                status_counts = tool_res.get("multi_channel", {}).get("status_counts", {})
+                s1, s2, s3 = st.columns(3)
+                s1.metric("success", status_counts.get("success", 0))
+                s2.metric("no_signal", status_counts.get("no_signal", 0))
+                s3.metric("no_data", status_counts.get("no_data", 0))
+
                 # 1. 展示图片
-                img_path = tool_res["paths"]["image"]
-                if os.path.exists(img_path):
+                img_path = tool_res.get("paths", {}).get("image")
+                if img_path and os.path.exists(img_path):
                     st.image(img_path, caption="RF 频谱图 (Spectrogram)", use_container_width=True)
                 
                 # 2. 展示音频播放器
-                audio_path = tool_res["paths"]["audio"]
-                if os.path.exists(audio_path):
+                audio_path = tool_res.get("paths", {}).get("audio")
+                if audio_path and os.path.exists(audio_path):
                     st.markdown("**🎧 解调音频试听:**")
                     st.audio(audio_path, format="audio/wav")
                 
                 # 3. 关键指标卡片
                 m1, m2 = st.columns(2)
-                m1.metric("识别到的语音", tool_res["perception"]["speech_content"] or "无")
-                m2.metric("环境事件标签", tool_res["perception"]["sound_event_top"])
+                perception = tool_res.get("perception", {})
+                m1.metric("识别到的语音", perception.get("speech_content") or "无")
+                m2.metric("环境事件标签", perception.get("sound_event_top", "Unknown"))
+
+                st.markdown("**通道状态**")
+                channels = tool_res.get("multi_channel", {}).get("channels", {})
+                status_rows = []
+                for ch_key, ch_info in channels.items():
+                    features = ch_info.get("features") or {}
+                    status_rows.append({
+                        "通道": ch_info.get("display_name", ch_key),
+                        "状态": ch_info.get("status", "unknown"),
+                        "趋势": features.get("trend_direction", "-"),
+                        "质量": features.get("continuity", "-"),
+                        "SNR(dB)": features.get("snr_estimate_db", "-"),
+                    })
+                if status_rows:
+                    st.dataframe(status_rows, use_container_width=True, hide_index=True)
+
+                with st.expander("查看 Token"):
+                    for ch_key, ch_info in channels.items():
+                        st.markdown(f"**{ch_info.get('display_name', ch_key)}**")
+                        st.code(ch_info.get("token", "无 token"), language="text")
             else:
                 st.warning("未能获取感知数据")
 
         with right_col:
             st.subheader("🧠 Agent 诊断报告")
+            llm_status = result.get("llm_status", "unknown")
+            if llm_status.startswith("fallback"):
+                st.warning(f"LLM 不可用，当前显示本地兜底报告: {llm_status}")
+            elif llm_status == "success":
+                st.success("LLM 报告生成成功")
             
             # 获取原始 Markdown 报告
             report_content_md = result.get("final_report", "无报告生成")

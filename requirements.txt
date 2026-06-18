@@ -3,6 +3,7 @@ openai
 numpy
 scipy
 matplotlib
-whisper
 python-dotenv
 markdown
+openai-whisper
+pytest

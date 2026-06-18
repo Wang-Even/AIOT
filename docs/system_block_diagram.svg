@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155"/>
+    </marker>
+    <style>
+      .title { font: 700 34px "PingFang SC", "Microsoft YaHei", Arial, sans-serif; fill: #0f172a; }
+      .subtitle { font: 18px "PingFang SC", "Microsoft YaHei", Arial, sans-serif; fill: #475569; }
+      .box-title { font: 700 21px "PingFang SC", "Microsoft YaHei", Arial, sans-serif; fill: #0f172a; }
+      .box-text { font: 16px "PingFang SC", "Microsoft YaHei", Arial, sans-serif; fill: #475569; }
+      .tag { font: 14px "PingFang SC", "Microsoft YaHei", Arial, sans-serif; fill: #ffffff; }
+      .small { font: 14px "PingFang SC", "Microsoft YaHei", Arial, sans-serif; fill: #64748b; }
+      .arrow { stroke: #334155; stroke-width: 3; fill: none; marker-end: url(#arrow); }
+      .box { stroke-width: 2; rx: 14; }
+    </style>
+  </defs>
+
+  <rect width="1280" height="720" fill="#f8fafc"/>
+  <text x="64" y="62" class="title">AIoT 反向散射语义感知系统框图</text>
+  <text x="64" y="94" class="subtitle">从 RF IQ 数据到频谱图、语义 Token、JSON 与诊断报告的完整链路</text>
+
+  <rect x="64" y="150" width="170" height="116" class="box" fill="#dbeafe" stroke="#2563eb"/>
+  <text x="92" y="190" class="box-title">RF .bin 输入</text>
+  <text x="92" y="222" class="box-text">I/Q 交替 float32</text>
+  <text x="92" y="248" class="box-text">合成或实测数据</text>
+
+  <rect x="292" y="150" width="190" height="116" class="box" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="324" y="190" class="box-title">DSP 解调</text>
+  <text x="324" y="222" class="box-text">DDC / 低通滤波</text>
+  <text x="324" y="248" class="box-text">FM 鉴频</text>
+
+  <rect x="540" y="150" width="210" height="116" class="box" fill="#dcfce7" stroke="#16a34a"/>
+  <text x="570" y="190" class="box-title">多通道检测</text>
+  <text x="570" y="222" class="box-text">success / no_signal</text>
+  <text x="570" y="248" class="box-text">no_data 兜底</text>
+
+  <rect x="808" y="150" width="210" height="116" class="box" fill="#fef3c7" stroke="#d97706"/>
+  <text x="836" y="190" class="box-title">语义编码器</text>
+  <text x="836" y="222" class="box-text">趋势 / 范围 / SNR</text>
+  <text x="836" y="248" class="box-text">结构化 Token</text>
+
+  <rect x="1076" y="150" width="150" height="116" class="box" fill="#fce7f3" stroke="#db2777"/>
+  <text x="1102" y="190" class="box-title">Agent</text>
+  <text x="1102" y="222" class="box-text">LLM 报告</text>
+  <text x="1102" y="248" class="box-text">本地兜底</text>
+
+  <path d="M 234 208 L 292 208" class="arrow"/>
+  <path d="M 482 208 L 540 208" class="arrow"/>
+  <path d="M 750 208 L 808 208" class="arrow"/>
+  <path d="M 1018 208 L 1076 208" class="arrow"/>
+
+  <rect x="140" y="380" width="230" height="130" class="box" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="174" y="420" class="box-title">频谱图展示</text>
+  <text x="174" y="454" class="box-text">通道频段标注</text>
+  <text x="174" y="482" class="box-text">峰值位置检查</text>
+
+  <rect x="430" y="380" width="230" height="130" class="box" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="464" y="420" class="box-title">Token / JSON</text>
+  <text x="464" y="454" class="box-text">通道状态</text>
+  <text x="464" y="482" class="box-text">特征与解释依据</text>
+
+  <rect x="720" y="380" width="230" height="130" class="box" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="754" y="420" class="box-title">诊断报告</text>
+  <text x="754" y="454" class="box-text">多通道关联分析</text>
+  <text x="754" y="482" class="box-text">结论与建议</text>
+
+  <rect x="1010" y="380" width="190" height="130" class="box" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="1042" y="420" class="box-title">评估指标</text>
+  <text x="1042" y="454" class="box-text">F1 / FAR</text>
+  <text x="1042" y="482" class="box-text">Trend / Token</text>
+
+  <path d="M 387 266 C 387 320 255 320 255 380" class="arrow"/>
+  <path d="M 645 266 C 645 322 545 322 545 380" class="arrow"/>
+  <path d="M 913 266 C 913 320 835 320 835 380" class="arrow"/>
+  <path d="M 1151 266 C 1151 320 1105 320 1105 380" class="arrow"/>
+
+  <rect x="88" y="590" width="1092" height="56" rx="12" fill="#0f172a"/>
+  <text x="118" y="625" class="tag">Streamlit 前端统一展示：上传 .bin → 开始分析 → 查看频谱图、success/no_signal/no_data、Token、JSON、本地兜底或 LLM 报告</text>
+</svg>

@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155"/>
+    </marker>
+    <style>
+      .title { font: 700 34px "PingFang SC", "Microsoft YaHei", Arial, sans-serif; fill: #0f172a; }
+      .subtitle { font: 18px "PingFang SC", "Microsoft YaHei", Arial, sans-serif; fill: #475569; }
+      .box-title { font: 700 20px "PingFang SC", "Microsoft YaHei", Arial, sans-serif; fill: #0f172a; }
+      .box-text { font: 15px "PingFang SC", "Microsoft YaHei", Arial, sans-serif; fill: #475569; }
+      .formula { font: 16px "Menlo", "Consolas", monospace; fill: #1e293b; }
+      .tag { font: 14px "PingFang SC", "Microsoft YaHei", Arial, sans-serif; fill: #ffffff; }
+      .arrow { stroke: #334155; stroke-width: 3; fill: none; marker-end: url(#arrow); }
+      .box { stroke-width: 2; rx: 14; }
+    </style>
+  </defs>
+
+  <rect width="1280" height="720" fill="#f8fafc"/>
+  <text x="64" y="62" class="title">合成数据链路图</text>
+  <text x="64" y="94" class="subtitle">按照“语义事件 → VCO/FM → 反向散射等效基带 → SDR IQ”的逆流程生成可评估 .bin 数据</text>
+
+  <rect x="64" y="150" width="176" height="126" class="box" fill="#ede9fe" stroke="#7c3aed"/>
+  <text x="94" y="190" class="box-title">语义事件</text>
+  <text x="94" y="224" class="box-text">stable / rising</text>
+  <text x="94" y="250" class="box-text">falling / modulated</text>
+
+  <rect x="298" y="150" width="176" height="126" class="box" fill="#dbeafe" stroke="#2563eb"/>
+  <text x="326" y="190" class="box-title">频偏 Δf(t)</text>
+  <text x="326" y="224" class="formula">k·t</text>
+  <text x="326" y="250" class="formula">A·sin(2πft)</text>
+
+  <rect x="532" y="150" width="176" height="126" class="box" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="562" y="190" class="box-title">VCO 语义频率</text>
+  <text x="562" y="224" class="formula">f_sem(t)</text>
+  <text x="562" y="250" class="formula">= f_sub + Δf(t)</text>
+
+  <rect x="766" y="150" width="176" height="126" class="box" fill="#dcfce7" stroke="#16a34a"/>
+  <text x="796" y="190" class="box-title">VCO 相位</text>
+  <text x="796" y="224" class="formula">φ_vco(t)</text>
+  <text x="796" y="250" class="formula">= 2π∫f_sem(t)dt</text>
+
+  <rect x="1000" y="150" width="196" height="126" class="box" fill="#fef3c7" stroke="#d97706"/>
+  <text x="1030" y="190" class="box-title">反向散射基带</text>
+  <text x="1030" y="224" class="formula">x_ch(t)</text>
+  <text x="1030" y="250" class="formula">= A·e^{j(...)} </text>
+
+  <path d="M 240 213 L 298 213" class="arrow"/>
+  <path d="M 474 213 L 532 213" class="arrow"/>
+  <path d="M 708 213 L 766 213" class="arrow"/>
+  <path d="M 942 213 L 1000 213" class="arrow"/>
+
+  <rect x="148" y="388" width="222" height="126" class="box" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="182" y="428" class="box-title">多通道叠加</text>
+  <text x="182" y="462" class="box-text">ch1 + ch2 + ch3</text>
+  <text x="182" y="488" class="box-text">无信号通道不加入</text>
+
+  <rect x="438" y="388" width="222" height="126" class="box" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="472" y="428" class="box-title">加入链路噪声</text>
+  <text x="472" y="462" class="box-text">复高斯噪声</text>
+  <text x="472" y="488" class="box-text">SNR: 20/10/5/0 dB</text>
+
+  <rect x="728" y="388" width="222" height="126" class="box" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="762" y="428" class="box-title">保存 IQ .bin</text>
+  <text x="762" y="462" class="box-text">I/Q 交替 float32</text>
+  <text x="762" y="488" class="box-text">配套 ground truth JSON</text>
+
+  <rect x="1018" y="388" width="190" height="126" class="box" fill="#ffffff" stroke="#94a3b8"/>
+  <text x="1050" y="428" class="box-title">系统评估</text>
+  <text x="1050" y="462" class="box-text">Presence F1</text>
+  <text x="1050" y="488" class="box-text">Trend / Token</text>
+
+  <path d="M 1098 276 C 1098 334 259 334 259 388" class="arrow"/>
+  <path d="M 370 451 L 438 451" class="arrow"/>
+  <path d="M 660 451 L 728 451" class="arrow"/>
+  <path d="M 950 451 L 1018 451" class="arrow"/>
+
+  <rect x="96" y="588" width="1092" height="66" rx="12" fill="#0f172a"/>
+  <text x="126" y="616" class="tag">关键频点：ch1=-770kHz，ch2=-675kHz，ch3=-600kHz，ch4=-500kHz，ch5=-420kHz</text>
+  <text x="126" y="640" class="tag">生成样本：S1-S10 覆盖 no_signal、stable、rising、falling、modulated、multi-channel、weak_noise</text>
+</svg>
